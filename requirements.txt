@@ -1,0 +1,8 @@
+# UI
+streamlit
+# Settings
+python-dotenv
+# LLM (also brings langchain-core and pydantic)
+langchain-openai
+# Time zone data (needed on Windows)
+tzdata
