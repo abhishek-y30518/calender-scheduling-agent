@@ -1,8 +1,8 @@
-# UI
-streamlit
-# Settings
-python-dotenv
-# LLM (also brings langchain-core and pydantic)
-langchain-openai
-# Time zone data (needed on Windows)
-tzdata
+# The web page
+streamlit>=1.68
+# Reads the secret key from .env
+python-dotenv>=1.2
+# Talks to the model on Groq (Groq speaks the standard OpenAI API)
+openai>=3.65
+# Runs the tests
+pytest>=9.2

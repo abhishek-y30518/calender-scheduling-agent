@@ -1,122 +1,130 @@
-"""LLM adapter for tool-assisted calendar requests."""
+"""agent.py - the agent's brain: the model, its instructions, and the loop.
 
-import logging
-from dataclasses import dataclass
-from typing import Any
+Three parts:
 
-import openai
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
-from langchain_openai import ChatOpenAI
+  1. The model    - which AI model we use, and where it lives
+  2. The prompt   - the standing instructions, with a 14-day calendar in them
+  3. The loop     - ask the model, run the tool it picks, show it the result, repeat
 
-import calendar_db as cal
-import config
-from calendar_tools import get_calendar_tools
+The big idea: the model decides WHAT to do; the tools (tools.py) decide WHETHER it is
+allowed. The model never touches the calendar file itself.
+"""
 
-logger = logging.getLogger("calendar_agent.agent")
+import os
+from datetime import timedelta
 
-SYSTEM_PROMPT = """You are a calendar assistant. Today is {today}; the calendar timezone is {timezone}.
-Interpret natural-language dates and times yourself. Use YYYY-MM-DD dates and 24-hour HH:MM times in tool calls; ask when a date or time is ambiguous.
-Use only the supplied calendar tools for calendar facts and actions.
-The tools are scoped to the current registered user. Use read tools to gather calendar facts and check attendee details when needed.
-Ask a concise clarification question when required details are missing or ambiguous.
-For a requested booking, update, or cancellation, use the matching prepare tool to show the exact proposed change. Prepare tools only stage a preview: they do not validate business rules or write data.
-Never claim a preview is validated or say a change succeeded before the person approves it in the app. A human approval is required for every write.
-If a tool reports a validation error, explain it clearly and ask for corrected details. Do not retry a failed write with invented or altered values.
-If the approved write is rejected by calendar rules, explain the returned error and ask for corrected details. Do not retry with invented values.
-If the user asks for multiple unrelated actions at once, ask which to do first.
-Do not expose database internals or attempt arbitrary SQL. Keep replies concise."""
+from dotenv import load_dotenv
+from openai import OpenAI
+
+import tools
+
+load_dotenv()  # read the secret key from the .env file
 
 
-@dataclass
-class Reply:
-    text: str
-    used_llm: bool = True
+# =====================================================================
+# 1. The model
+# =====================================================================
+#
+# OpenAI's free, open model GPT-OSS 120B, run in the cloud by Groq (free tier). Groq offers
+# the standard "OpenAI-compatible" API, so we talk to it with the official openai library.
+
+MODEL = "openai/gpt-oss-120b"
+GROQ_ADDRESS = "https://api.groq.com/openai/v1"
+API_KEY = os.getenv("GROQ_API_KEY", "")  # the secret key, read from .env, never written here
+
+MAX_STEPS = 5  # the most times round the loop for one message, so it can never run forever
+HISTORY_MESSAGES = 10  # how many earlier chat messages the model sees again (its memory)
 
 
-def make_llm() -> ChatOpenAI:
-    return ChatOpenAI(
-        base_url=config.LLM_BASE_URL,
-        api_key=config.LLM_API_KEY,
-        model=config.LLM_MODEL,
-        temperature=config.LLM_TEMPERATURE,
-        timeout=config.LLM_TIMEOUT_SECONDS,
-        max_retries=config.LLM_MAX_RETRIES,
+# =====================================================================
+# 2. The prompt: the standing instructions
+# =====================================================================
+
+SYSTEM_PROMPT = """You are a calendar assistant. You can create, list and cancel events.
+It is now {now}.
+
+The next 14 days (look dates up here, never work them out yourself):
+{days}
+A weekday on its own ("Friday") means the soonest one in this list. "Next Monday" means
+the soonest Monday after today.
+
+Rules:
+- Use the tools to read or change the calendar. Never say an event was saved or cancelled
+  unless a tool said so.
+- To book an event you need a day, a start time and a length. If the user did not say one
+  of them, ask. If they give a bare hour like "3" without am or pm, ask which. Never guess.
+- Make a short title from the user's words: "a 30-min call with Sam" -> "Call with Sam".
+- To cancel, call cancel_event straight away. Do not ask for more details first: the tool
+  tells you if more than one event matches.
+- If a tool's answer starts with ERROR or CONFLICT, nothing was changed. Tell the user why
+  in plain words, and name the conflicting event if there is one. If several events
+  matched, list all of them and ask which one.
+- You cannot invite people, make repeating events, use Google or Outlook calendars, or use
+  other time zones. Say so politely and do not call a tool.
+- Keep answers short and friendly."""
+
+
+def system_prompt() -> str:
+    """Built fresh for every message, so the model always knows today's date."""
+    today = tools.now()
+    days = [f"{today + timedelta(days=n):%A %Y-%m-%d}" for n in range(14)]  # "Monday 2026-12-07", ...
+    days[0] += " (today)"
+    days[1] += " (tomorrow)"
+    return SYSTEM_PROMPT.format(now=f"{today:%A %d %B %Y, %H:%M}", days="\n".join(days))
+
+
+# =====================================================================
+# 3. The loop
+# =====================================================================
+
+
+def ask_model(messages: list[dict]):
+    """Send the conversation and the tool menu to the model, and return its response."""
+    if not API_KEY:
+        raise RuntimeError("GROQ_API_KEY is missing. Add it to your .env file, then restart.")
+
+    client = OpenAI(base_url=GROQ_ADDRESS, api_key=API_KEY, timeout=60, max_retries=2)
+    return client.chat.completions.create(
+        model=MODEL,
+        messages=messages,
+        tools=tools.TOOL_MENU,
+        temperature=0,  # always pick the most likely answer, so results are repeatable
     )
 
 
-def _text(content: Any) -> str:
-    if isinstance(content, str):
-        return content.strip()
-    if isinstance(content, list):
-        return "".join(
-            part.get("text", "") for part in content if isinstance(part, dict)
-        ).strip()
-    return str(content).strip()
+def run_agent(user_message: str, history: list[dict]) -> dict:
+    """Answer one message from the user.
 
+    history: the chat so far, as [{"role": "user" or "assistant", "content": "..."}].
+        This is the agent's short-term memory. The events live in the calendar file.
 
-def handle_message(
-    user: Any,
-    message: str,
-    history: list[dict[str, str]] | None = None,
-    pending_actions: list[dict[str, Any]] | None = None,
-) -> Reply:
-    """Call the LLM with scoped tools and return its final response."""
-    tools = get_calendar_tools(
-        user, pending_actions if pending_actions is not None else []
-    )
-    tool_map = {calendar_tool.name: calendar_tool for calendar_tool in tools}
-    conversation = [
-        SystemMessage(
-            SYSTEM_PROMPT.format(
-                today=cal.now_local().date().isoformat(), timezone=config.TIMEZONE
-            )
-        )
-    ]
-    for item in (history or [])[-16:]:
-        if item.get("role") == "user":
-            conversation.append(HumanMessage(item["content"]))
-        elif item.get("role") == "assistant":
-            conversation.append(AIMessage(item["content"]))
-    conversation.append(HumanMessage(message))
+    Returns a dict: the answer, the tools used, and the tokens used (sent and received).
+    """
+    messages = [{"role": "system", "content": system_prompt()}]
+    messages += history[-HISTORY_MESSAGES:]
+    messages.append({"role": "user", "content": user_message})
 
-    try:
-        model = make_llm().bind_tools(tools)
-        for _ in range(8):
-            response = model.invoke(conversation)
-            conversation.append(response)
-            calls = response.tool_calls
-            if not calls:
-                text = _text(response.content)
-                return Reply(
-                    text or "I couldn't complete that request. Please try again."
-                )
+    result = {"answer": "", "tools_used": [], "input_tokens": 0, "output_tokens": 0}
 
-            for call in calls:
-                tool_id = call["id"]
-                if len(calls) > 1:
-                    result = "Use one calendar tool at a time to avoid mixing actions."
-                else:
-                    calendar_tool = tool_map.get(call["name"])
-                    if calendar_tool is None:
-                        result = "That calendar operation is not available."
-                    else:
-                        try:
-                            result = str(calendar_tool.invoke(call["args"]))
-                        except Exception as exc:
-                            logger.info("Calendar tool rejected request: %s", exc)
-                            result = f"The calendar operation failed safely: {exc}"
-                conversation.append(ToolMessage(content=result, tool_call_id=tool_id))
-        return Reply("I couldn't complete that request in one turn. Please try again.")
-    except openai.RateLimitError:
-        return Reply(
-            "The free LLM rate limit was reached. Please wait a minute and try again."
-        )
-    except openai.AuthenticationError:
-        return Reply(
-            "The LLM API key was rejected. Check LLM_API_KEY in your .env file."
-        )
-    except openai.APIConnectionError:
-        return Reply("Could not reach the LLM service. Please try again.")
-    except Exception:
-        logger.exception("Could not process the calendar request")
-        return Reply("Sorry, I couldn't process that request. Please try again.")
+    for _ in range(MAX_STEPS):
+        response = ask_model(messages)
+        if response.usage:  # add up the tokens for every call
+            result["input_tokens"] += response.usage.prompt_tokens
+            result["output_tokens"] += response.usage.completion_tokens
+        reply = response.choices[0].message
+
+        # No tool wanted: the model is talking to the user, so this is the final answer.
+        if not reply.tool_calls:
+            result["answer"] = (reply.content or "").strip() or "Sorry, could you say that again?"
+            return result
+
+        # The model wants tools. Keep its request in the conversation, run each tool, and
+        # add each result, so on the next step the model can see what happened.
+        messages.append(reply.model_dump(exclude_none=True))
+        for call in reply.tool_calls:
+            result["tools_used"].append(call.function.name)
+            outcome = tools.run_tool(call.function.name, call.function.arguments)
+            messages.append({"role": "tool", "tool_call_id": call.id, "content": outcome})
+
+    result["answer"] = "Sorry, that took too many steps, so I stopped. Please try a simpler request."
+    return result

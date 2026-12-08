@@ -1,17 +1,14 @@
 # Secrets
 .env
-# Virtual environment (recreate from requirements.txt)
+# Virtual environment (recreate it from requirements.txt)
 .venv/
-# Python cache
+# Python and test caches
 __pycache__/
 *.pyc
-# Calendar database: personal meeting data, created automatically on first run
-data/
-*.db
-# Conversation trails
-history/
-# Personal study notes (not part of the submission)
-CODE_EXPLANATION.md
+.pytest_cache/
+# The calendar itself: your personal events, created on the first booking
+calendar.json
+calendar.tmp
 # Streamlit local secrets (if you ever use them)
 .streamlit/secrets.toml
 # OS / editor files
