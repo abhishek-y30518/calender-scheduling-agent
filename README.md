@@ -17,9 +17,10 @@ The agent says so politely if asked.
 | `tools.py` | **The hands.** The database (3 tables, 5 registered users), 1 read tool and 3 write tools. No AI, and **no calendar rules** |
 | `agent.py` | **The brain.** The model, the instructions (today, a 14-day calendar, the database tables, every rule) and the agent loop |
 | `app.py` | **The face.** The Streamlit page: chat, tokens, the real meetings. Saves every chat to `chat_history/` |
-| `test_tools.py` | **Safety checks.** 14 tests of our code. No AI, free, under 1 second |
+| `test_tools.py` | **Safety checks.** 15 tests of our code. No AI, free, under 1 second |
 | `evals.py` | **The exam.** 14 cases covering every acceptance criterion and every rule, with a real AI |
-| `calendar.db` | The meetings: the calendar's data. Created by `python tools.py` |
+| `create_db.sql` | **The database creation script**: the 3 tables and the 5 users, in plain SQL |
+| `calendar.db` | The meetings: the calendar's data. Created by `python tools.py` or `create_db.sql` |
 | `chat_history/*.json` | One file per chat, rewritten after every prompt and every answer |
 
 ## The design in one sentence
@@ -69,6 +70,15 @@ streamlit run app.py
 
 `python tools.py` is safe to run again: it only adds what is missing and never deletes a
 meeting. (The app also runs it on start, so a missing database is created automatically.)
+
+**Or create it with the SQL script**, without Python, using SQLite's own tool:
+
+```bash
+sqlite3 calendar.db < create_db.sql      # the same 3 tables and 5 users, as plain SQL
+```
+
+`create_db.sql` is the database creation script in plain SQL, easy to read and to run in any
+SQLite tool. It creates exactly what `python tools.py` creates; a test checks they never drift apart.
 
 To look inside the database yourself:
 

@@ -12,7 +12,9 @@ it is always Monday 7 December 2026, 09:00, so tomorrow is always Tuesday 2026-1
 """
 
 import json
+import sqlite3
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 from openai.types.chat import ChatCompletion
@@ -197,3 +199,20 @@ def test_the_loop_runs_the_tools_shows_the_results_and_counts_tokens(monkeypatch
     assert "sam.wilson@example.com" in seen_by_model[1]["content"]  # the model saw the query's rows
     assert seen_by_model[2]["content"].startswith("Created")  # ...and then the write's result
     assert len(read("SELECT * FROM meetings")) == 1
+
+
+# ---------------- The SQL script: create_db.sql ----------------
+
+
+def test_create_db_sql_makes_the_same_database_as_tools_py(tmp_path):
+    """create_db.sql and tools.py must create exactly the same tables and the same users."""
+    script = Path(__file__).with_name("create_db.sql").read_text(encoding="utf-8")
+    from_script = sqlite3.connect(tmp_path / "from_script.db")
+    from_script.executescript(script)
+
+    tables = "SELECT name, sql FROM sqlite_master WHERE type = 'table' ORDER BY name"
+    users = "SELECT email, full_name FROM users ORDER BY email"
+    with tools.open_database(read_only=True) as from_python:
+        assert from_script.execute(tables).fetchall() == [tuple(row) for row in from_python.execute(tables)]
+        assert from_script.execute(users).fetchall() == [tuple(row) for row in from_python.execute(users)]
+    from_script.close()
