@@ -2,10 +2,12 @@
 
 Run them with:  pytest
 
-Tests check the code (the rules always work). Evals (evals.py) check the AI (the model
-picks the right tool with the right details). Both are needed.
+Tests check the code: the database, the tools and the loop work. Evals (evals.py) check
+the AI: it makes the right checks and the right changes. Both are needed. Because every
+calendar rule (no clashes, no past bookings, real users only) is now the model's job, those
+rules are tested in evals.py, not here.
 
-Every test gets an empty calendar file in a temporary folder, and a frozen clock:
+Every test gets a fresh database in a temporary folder, and a frozen clock:
 it is always Monday 7 December 2026, 09:00, so tomorrow is always Tuesday 2026-12-08.
 """
 
@@ -22,137 +24,105 @@ MONDAY_9AM = datetime(2026, 12, 7, 9, 0)
 
 
 @pytest.fixture(autouse=True)
-def empty_calendar_and_frozen_clock(tmp_path, monkeypatch):
-    """Runs before every test: a fresh calendar file, and a clock stuck at Monday 09:00."""
-    monkeypatch.setattr(tools, "CALENDAR_FILE", tmp_path / "calendar.json")
+def fresh_database_and_frozen_clock(tmp_path, monkeypatch):
+    """Runs before every test: a new database with the registered users, and a clock stuck at Monday 09:00."""
+    monkeypatch.setattr(tools, "DB_FILE", tmp_path / "calendar.db")
     monkeypatch.setattr(tools, "now", lambda: MONDAY_9AM)
+    tools.create_database()
 
 
-def add(title, start, end):
-    """Put an event straight into the calendar file, skipping the rules."""
-    tools.save_events(tools.load_events() + [{"title": title, "start": start, "end": end}])
+def read(sql):
+    """Read the database the same way the model does, and turn the JSON text back into rows."""
+    result = tools.run_tool("run_sql_query", json.dumps({"sql": sql}))
+    return [] if result == "No rows." else json.loads(result)
 
 
-# ---------------- Acceptance criterion 1: book with the right date and time ----------------
+def call(tool_name, **arguments):
+    """Call a tool the same way the model does: by name, with JSON arguments."""
+    return tools.run_tool(tool_name, json.dumps(arguments))
 
 
-def test_create_saves_the_right_date_and_time():
-    result = tools.create_event("Call with Sam", "2026-12-08", "15:00", 30)
+# ---------------- The database ----------------
 
-    assert result.startswith("Saved")
-    assert tools.load_events() == [
-        {"title": "Call with Sam", "start": "2026-12-08 15:00", "end": "2026-12-08 15:30"}
+
+def test_the_database_starts_with_the_registered_users_and_no_meetings():
+    assert len(read("SELECT * FROM users")) == len(tools.USERS)
+    assert read("SELECT * FROM meetings") == []
+
+
+def test_creating_the_database_twice_is_safe():
+    tools.create_database()
+    assert len(read("SELECT * FROM users")) == len(tools.USERS)
+
+
+# ---------------- The read tool ----------------
+
+
+def test_the_read_tool_cannot_change_anything():
+    result = call("run_sql_query", sql="DELETE FROM users")
+
+    assert result.startswith("ERROR")
+    assert len(read("SELECT * FROM users")) == len(tools.USERS)
+
+
+def test_a_bad_query_becomes_an_error_not_a_crash():
+    assert call("run_sql_query", sql="SELECT * FROM no_such_table").startswith("ERROR")
+    assert call("run_sql_query", sql="SELECT 1; SELECT 2").startswith("ERROR")  # only one query at a time
+
+
+# ---------------- The write tools: they do exactly what they are told ----------------
+
+
+def test_create_saves_the_meeting_and_its_participants():
+    result = call("create_meeting", title="Call with Sam", start_at="2026-12-08 15:00",
+                  end_at="2026-12-08 15:30", participant_emails=["sam.wilson@example.com"])
+
+    assert result.startswith("Created meeting #1")
+    assert read("SELECT title, organizer_email, start_at, end_at FROM meetings") == [
+        {"title": "Call with Sam", "organizer_email": tools.CURRENT_USER_EMAIL,
+         "start_at": "2026-12-08 15:00", "end_at": "2026-12-08 15:30"}
+    ]
+    assert read("SELECT meeting_id, user_email FROM meeting_participants") == [
+        {"meeting_id": 1, "user_email": "sam.wilson@example.com"}
     ]
 
 
-@pytest.mark.parametrize("day, start_time", [("tomorrow", "15:00"), ("2026-12-08", "3pm"), ("2026-13-45", "15:00")])
-def test_create_refuses_a_badly_written_day_or_time(day, start_time):
-    result = tools.create_event("Call with Sam", day, start_time, 30)
+def test_the_write_tools_check_nothing_on_purpose():
+    """A booking in the past is saved: refusing it is the model's job, not the code's."""
+    result = call("create_meeting", title="Old", start_at="2020-01-01 10:00",
+                  end_at="2020-01-01 11:00", participant_emails=[])
 
-    assert result.startswith("ERROR")
-    assert tools.load_events() == []
-
-
-def test_the_model_is_shown_today_and_a_14_day_calendar():
-    prompt = agent.system_prompt()
-
-    assert "Monday 2026-12-07 (today)" in prompt
-    assert "Tuesday 2026-12-08 (tomorrow)" in prompt
-    assert "Monday 2026-12-14" in prompt  # so "next Monday" can be looked up
-    assert "Sunday 2026-12-20" in prompt  # the 14th day
+    assert result.startswith("Created")
 
 
-# ---------------- Acceptance criterion 2: list only that day ----------------
+def test_update_replaces_the_details_and_the_participants():
+    call("create_meeting", title="Call with Sam", start_at="2026-12-08 15:00",
+         end_at="2026-12-08 15:30", participant_emails=["sam.wilson@example.com"])
+
+    result = call("update_meeting", meeting_id=1, title="Call with Priya", start_at="2026-12-08 16:00",
+                  end_at="2026-12-08 16:30", participant_emails=["priya.sharma@example.com"])
+
+    assert result.startswith("Updated meeting #1")
+    assert read("SELECT title, start_at FROM meetings") == [{"title": "Call with Priya", "start_at": "2026-12-08 16:00"}]
+    assert read("SELECT user_email FROM meeting_participants") == [{"user_email": "priya.sharma@example.com"}]
 
 
-def test_list_shows_only_that_day():
-    add("Dentist", "2026-12-10 10:00", "2026-12-10 10:30")  # Thursday
-    add("Team lunch", "2026-12-11 13:00", "2026-12-11 14:00")  # Friday
-    add("Yoga", "2026-12-12 09:00", "2026-12-12 10:00")  # Saturday
+def test_cancel_deletes_the_meeting_and_its_participants():
+    call("create_meeting", title="Call with Sam", start_at="2026-12-08 15:00",
+         end_at="2026-12-08 15:30", participant_emails=["sam.wilson@example.com"])
 
-    result = tools.list_events("2026-12-11")
-
-    assert "Team lunch" in result
-    assert "Dentist" not in result
-    assert "Yoga" not in result
+    assert call("cancel_meeting", meeting_id=1).startswith("Cancelled")
+    assert read("SELECT * FROM meetings") == []
+    assert read("SELECT * FROM meeting_participants") == []
 
 
-def test_list_an_empty_day():
-    assert tools.list_events("2026-12-08").startswith("No events")
-
-
-# ---------------- Acceptance criterion 3: overlaps are refused ----------------
-
-
-def test_overlap_is_refused_names_the_event_and_saves_nothing():
-    add("Design review", "2026-12-08 15:00", "2026-12-08 16:00")
-
-    result = tools.create_event("Call with Sam", "2026-12-08", "15:30", 30)
-
-    assert result.startswith("CONFLICT")
-    assert "Design review" in result
-    assert len(tools.load_events()) == 1
-
-
-def test_back_to_back_events_are_fine():
-    add("Design review", "2026-12-08 15:00", "2026-12-08 16:00")
-
-    result = tools.create_event("Call with Sam", "2026-12-08", "16:00", 30)  # starts as the other ends
-
-    assert result.startswith("Saved")
-    assert len(tools.load_events()) == 2
-
-
-# ---------------- Acceptance criterion 4: cancel, but never guess ----------------
-
-
-def test_cancel_removes_the_matching_event():
-    add("Call with Sam", "2026-12-08 15:00", "2026-12-08 15:30")
-
-    result = tools.cancel_event("the call with Sam")
-
-    assert result.startswith("Cancelled")
-    assert tools.load_events() == []
-
-
-def test_cancel_with_two_matches_lists_both_and_cancels_neither():
-    add("Call with Sam about budget", "2026-12-08 15:00", "2026-12-08 15:30")
-    add("Call with Sam about hiring", "2026-12-10 11:00", "2026-12-10 11:30")
-
-    result = tools.cancel_event("call with Sam")
-
-    assert result.startswith("ERROR")
-    assert "budget" in result and "hiring" in result
-    assert len(tools.load_events()) == 2
-
-
-def test_cancel_can_be_narrowed_down_by_day():
-    add("Call with Sam about budget", "2026-12-08 15:00", "2026-12-08 15:30")
-    add("Call with Sam about hiring", "2026-12-10 11:00", "2026-12-10 11:30")
-
-    result = tools.cancel_event("call with Sam", day="2026-12-10")
-
-    assert "hiring" in result
-    assert [e["title"] for e in tools.load_events()] == ["Call with Sam about budget"]
-
-
-def test_cancel_with_no_match_changes_nothing():
-    add("Call with Sam", "2026-12-08 15:00", "2026-12-08 15:30")
-
-    assert tools.cancel_event("dentist").startswith("ERROR")
-    assert len(tools.load_events()) == 1
-
-
-# ---------------- Acceptance criterion 5: no bookings in the past ----------------
-
-
-@pytest.mark.parametrize("day, start_time", [("2026-12-06", "15:00"), ("2026-12-07", "08:00")])  # yesterday, earlier today
-def test_booking_in_the_past_is_refused(day, start_time):
-    result = tools.create_event("Call with Sam", day, start_time, 30)
-
-    assert result.startswith("ERROR")
-    assert "past" in result
-    assert tools.load_events() == []
+@pytest.mark.parametrize("tool_name, arguments", [
+    ("update_meeting", {"meeting_id": 99, "title": "x", "start_at": "2026-12-08 15:00",
+                        "end_at": "2026-12-08 15:30", "participant_emails": []}),
+    ("cancel_meeting", {"meeting_id": 99}),
+])
+def test_changing_a_meeting_that_does_not_exist_is_an_error(tool_name, arguments):
+    assert call(tool_name, **arguments).startswith("ERROR")
 
 
 # ---------------- Bad requests from the model ----------------
@@ -160,12 +130,25 @@ def test_booking_in_the_past_is_refused(day, start_time):
 
 def test_an_unknown_tool_or_bad_arguments_become_an_error_not_a_crash():
     assert tools.run_tool("delete_everything", "{}").startswith("ERROR")
-    assert tools.run_tool("create_event", '{"title": "x"}').startswith("ERROR")  # missing arguments
-    assert tools.run_tool("list_events", "this is not JSON").startswith("ERROR")
+    assert tools.run_tool("create_meeting", '{"title": "x"}').startswith("ERROR")  # missing arguments
+    assert tools.run_tool("run_sql_query", "this is not JSON").startswith("ERROR")
 
 
 def test_every_tool_on_the_menu_exists():
     assert [item["function"]["name"] for item in tools.TOOL_MENU] == list(tools.TOOLS)
+
+
+# ---------------- The prompt ----------------
+
+
+def test_the_model_is_shown_today_the_user_and_the_database_tables():
+    prompt = agent.system_prompt()
+
+    assert "Monday 2026-12-07 (today)" in prompt
+    assert "Tuesday 2026-12-08 (tomorrow)" in prompt
+    assert "Sunday 2026-12-20" in prompt  # the 14th day
+    assert tools.CURRENT_USER_EMAIL in prompt
+    assert "CREATE TABLE IF NOT EXISTS meeting_participants" in prompt  # the metadata
 
 
 # ---------------- The agent loop, with a pretend model ----------------
@@ -186,8 +169,8 @@ def pretend_response(text="", tool_name=None, arguments=None):
     })
 
 
-def test_the_loop_runs_the_tool_shows_the_result_and_counts_tokens(monkeypatch):
-    """First the pretend model asks for create_event, then it answers with text.
+def test_the_loop_runs_the_tools_shows_the_results_and_counts_tokens(monkeypatch):
+    """The pretend model reads (a query), then writes (create_meeting), then answers.
 
     This proves the loop works without spending a single real model call.
     """
@@ -195,10 +178,13 @@ def test_the_loop_runs_the_tool_shows_the_result_and_counts_tokens(monkeypatch):
 
     def pretend_model(messages):
         seen_by_model.append(messages[-1])
-        if messages[-1]["role"] == "user":
-            return pretend_response(tool_name="create_event", arguments={
-                "title": "Call with Sam", "day": "2026-12-08", "start_time": "15:00", "duration_minutes": 30,
-            })
+        if len(seen_by_model) == 1:
+            return pretend_response(tool_name="run_sql_query", arguments={
+                "sql": "SELECT email FROM users WHERE full_name LIKE '%Sam%'"})
+        if len(seen_by_model) == 2:
+            return pretend_response(tool_name="create_meeting", arguments={
+                "title": "Call with Sam", "start_at": "2026-12-08 15:00", "end_at": "2026-12-08 15:30",
+                "participant_emails": ["sam.wilson@example.com"]})
         return pretend_response(text="Done! Your call with Sam is booked.")
 
     monkeypatch.setattr(agent, "ask_model", pretend_model)
@@ -206,8 +192,8 @@ def test_the_loop_runs_the_tool_shows_the_result_and_counts_tokens(monkeypatch):
     result = agent.run_agent("Book a 30-min call with Sam tomorrow at 3pm", [])
 
     assert result["answer"] == "Done! Your call with Sam is booked."
-    assert result["tools_used"] == ["create_event"]
-    assert result["input_tokens"] == 200 and result["output_tokens"] == 40  # 2 model calls
-    assert seen_by_model[1]["role"] == "tool"  # the second time, the model saw the tool's result
-    assert seen_by_model[1]["content"].startswith("Saved")
-    assert len(tools.load_events()) == 1
+    assert [c["tool"] for c in result["tool_calls"]] == ["run_sql_query", "create_meeting"]
+    assert result["input_tokens"] == 300 and result["output_tokens"] == 60  # 3 model calls
+    assert "sam.wilson@example.com" in seen_by_model[1]["content"]  # the model saw the query's rows
+    assert seen_by_model[2]["content"].startswith("Created")  # ...and then the write's result
+    assert len(read("SELECT * FROM meetings")) == 1

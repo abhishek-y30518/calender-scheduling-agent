@@ -6,7 +6,10 @@
 __pycache__/
 *.pyc
 .pytest_cache/
-# The calendar itself: your personal events, created on the first booking
+# The calendar database and the saved chats: your personal data, created when the app runs
+calendar.db
+chat_history/
+# Left over from the first version, which stored events in a JSON file
 calendar.json
 calendar.tmp
 # Streamlit local secrets (if you ever use them)
