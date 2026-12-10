@@ -8,19 +8,41 @@ local database. Every chat is saved as a JSON file.
 **Out of scope:** Google/Outlook, recurring meetings, multiple time zones.
 The agent says so politely if asked.
 
-> New to this? Read **[EXPLANATION.md](EXPLANATION.md)** for a plain-English walk-through.
+## Project layout
 
-## Files
+```
+calendar_agent/              the installable package (the app itself)
+├── agent.py                 the brain: the model, the instructions, the agent loop
+├── tools.py                 the hands: the database + 1 read tool and 3 write tools
+└── web/                     the two web faces for the same core
+    ├── server.py            FastAPI: a JSON API plus the page in static/
+    ├── app.py               Streamlit: one script that is both page and logic
+    └── static/              index.html, style.css, app.js (no build step)
+db/
+└── create_db.sql            the database creation script, in plain SQL
+tests/                       our-code tests (no AI, free, under a second)
+├── test_tools.py
+└── test_server.py
+evals/
+└── evals.py                 the exam: real-AI cases for every rule
+pyproject.toml               package metadata, dependencies and pytest config
+requirements.txt             installs the package (editable) with its dev extras
+calendar.db                  the meetings (created on first run; git-ignored)
+chat_history/*.json          one file per chat (created on first run; git-ignored)
+```
 
-| File | Job |
+| Part | Job |
 |---|---|
-| `tools.py` | **The hands.** The database (3 tables, 5 registered users), 1 read tool and 3 write tools. No AI, and **no calendar rules** |
-| `agent.py` | **The brain.** The model, the instructions (today, a 14-day calendar, the database tables, every rule) and the agent loop |
-| `app.py` | **The face.** The Streamlit page: chat, tokens, the real meetings. Saves every chat to `chat_history/` |
-| `test_tools.py` | **Safety checks.** 15 tests of our code. No AI, free, under 1 second |
-| `evals.py` | **The exam.** 14 cases covering every acceptance criterion and every rule, with a real AI |
-| `create_db.sql` | **The database creation script**: the 3 tables and the 5 users, in plain SQL |
-| `calendar.db` | The meetings: the calendar's data. Created by `python tools.py` or `create_db.sql` |
+| `calendar_agent/tools.py` | **The hands.** The database (3 tables, 5 registered users), 1 read tool and 3 write tools. No AI, and **no calendar rules** |
+| `calendar_agent/agent.py` | **The brain.** The model, the instructions (today, a 14-day calendar, the database tables, every rule) and the agent loop |
+| `calendar_agent/web/app.py` | **The face (Streamlit).** The Streamlit page: chat, tokens, the real meetings. Saves every chat to `chat_history/` |
+| `calendar_agent/web/server.py` | **The face (FastAPI).** A small JSON API plus the web page in `static/`. Same agent, same database, same `chat_history/` files |
+| `calendar_agent/web/static/` | The FastAPI web page: `index.html`, `style.css`, `app.js`. No build step, no outside libraries |
+| `tests/test_tools.py` | **Safety checks.** Tests of our code. No AI, free, under 1 second |
+| `tests/test_server.py` | **Web checks.** Tests of the FastAPI server, with a fake agent. No AI, free |
+| `evals/evals.py` | **The exam.** 14 cases covering every acceptance criterion and every rule, with a real AI |
+| `db/create_db.sql` | **The database creation script**: the 3 tables and the 5 users, in plain SQL |
+| `calendar.db` | The meetings: the calendar's data. Created by `python -m calendar_agent.tools` or `db/create_db.sql` |
 | `chat_history/*.json` | One file per chat, rewritten after every prompt and every answer |
 
 ## The design in one sentence
@@ -59,26 +81,58 @@ Groq speaks the standard OpenAI-compatible API, so we use the official `openai` 
 
 ## Setup and run
 
+Run every command from the project root.
+
 ```bash
 python -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-cp .env.example .env               # then add your Groq key
-python tools.py                    # create the database: calendar.db with its 3 tables and 5 users
-streamlit run app.py
+source .venv/bin/activate                   # Windows: .venv\Scripts\activate
+pip install -r requirements.txt             # installs the calendar_agent package + tools
+cp .env.example .env                         # then add your Groq key
+python -m calendar_agent.tools               # create calendar.db with its 3 tables and 5 users
+streamlit run calendar_agent/web/app.py      # the Streamlit page
+# or
+uvicorn calendar_agent.web.server:app --reload   # the FastAPI page: open http://127.0.0.1:8000
 ```
 
-`python tools.py` is safe to run again: it only adds what is missing and never deletes a
-meeting. (The app also runs it on start, so a missing database is created automatically.)
+### The FastAPI web page
+
+`uvicorn calendar_agent.web.server:app --reload`, then open <http://127.0.0.1:8000>. What it gives you:
+
+- **Chat** with formatted answers (lists, tables, bold), a typing indicator, and a
+  **Try again** button if the model cannot be reached
+- **What the agent did** under every answer: lookups and writes as chips; click them to see
+  each SQL query, tool arguments and result, plus the tokens used
+- **Upcoming meetings** panel grouped by day, refreshed after every answer; a meeting the
+  agent just booked or moved flashes green. **Move** and **Cancel** buttons on your own
+  meetings fill in the message for you, and you press Enter to confirm
+- **Suggestion cards** and **people chips** (tap a person to add their name to your message)
+- **Saved chats** in the left panel: open, continue or delete any chat in `chat_history/`
+  (the same files the Streamlit page writes)
+- Works on a phone (the side panels become drawers), and follows your light or dark theme
+
+The API it uses is documented automatically at <http://127.0.0.1:8000/docs>:
+
+| Endpoint | Does |
+|---|---|
+| `GET /api/info` | Today, the current user, the model, the registered people |
+| `GET /api/meetings` | Every meeting that has not ended, with names |
+| `GET /api/chats` | The saved chats, newest first |
+| `POST /api/chats` | Start a new chat |
+| `GET /api/chats/{id}` / `DELETE /api/chats/{id}` | Read or delete one chat |
+| `POST /api/chats/{id}/messages` | Send `{"message": "..."}`, get the agent's answer |
+
+`python -m calendar_agent.tools` is safe to run again: it only adds what is missing and never
+deletes a meeting. (The app also runs it on start, so a missing database is created automatically.)
 
 **Or create it with the SQL script**, without Python, using SQLite's own tool:
 
 ```bash
-sqlite3 calendar.db < create_db.sql      # the same 3 tables and 5 users, as plain SQL
+sqlite3 calendar.db < db/create_db.sql   # the same 3 tables and 5 users, as plain SQL
 ```
 
-`create_db.sql` is the database creation script in plain SQL, easy to read and to run in any
-SQLite tool. It creates exactly what `python tools.py` creates; a test checks they never drift apart.
+`db/create_db.sql` is the database creation script in plain SQL, easy to read and to run in any
+SQLite tool. It creates exactly what `python -m calendar_agent.tools` creates; a test checks
+they never drift apart.
 
 To look inside the database yourself:
 
@@ -88,13 +142,13 @@ sqlite3 calendar.db "SELECT * FROM users;"
 sqlite3 calendar.db "SELECT * FROM meetings;"
 ```
 
-To start again with an empty calendar: delete `calendar.db`, then run `python tools.py`.
+To start again with an empty calendar: delete `calendar.db`, then run `python -m calendar_agent.tools`.
 
 ## Tests and evals
 
 ```bash
 pytest                                       # tests: do the database and the tools work?
-python evals.py                              # evals: does the AI check and do the right thing?
+python -m evals.evals                        # evals: does the AI check and do the right thing?
 ```
 
 Both use a throw-away database and a frozen clock (Monday 7 Dec 2026, 09:00).

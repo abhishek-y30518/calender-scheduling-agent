@@ -18,7 +18,7 @@ from datetime import timedelta
 from dotenv import load_dotenv
 from openai import OpenAI
 
-import tools
+from calendar_agent import tools
 
 load_dotenv()  # read the secret key from the .env file
 
@@ -32,10 +32,16 @@ load_dotenv()  # read the secret key from the .env file
 
 MODEL = "openai/gpt-oss-120b"
 GROQ_ADDRESS = "https://api.groq.com/openai/v1"
-API_KEY = os.getenv("GROQ_API_KEY", "")  # the secret key, read from .env, never written here
+API_KEY = os.getenv(
+    "GROQ_API_KEY", ""
+)  # the secret key, read from .env, never written here
 
-MAX_STEPS = 8  # the most times round the loop for one message, so it can never run forever
-HISTORY_MESSAGES = 10  # how many earlier chat messages the model sees again (its memory)
+MAX_STEPS = (
+    8  # the most times round the loop for one message, so it can never run forever
+)
+HISTORY_MESSAGES = (
+    10  # how many earlier chat messages the model sees again (its memory)
+)
 
 
 # =====================================================================
@@ -87,13 +93,17 @@ HOW TO WORK
 - Never say a meeting was booked, moved or cancelled unless a write tool said so.
 - You cannot use Google or Outlook calendars, make repeating meetings, or use other time
   zones. Say so politely and do not call a tool.
-- Keep answers short and friendly. Write times like "Tue 08 Dec, 15:00-15:30"."""
+- Keep answers short and friendly. Write times like "Tue 08 Dec, 15:00-15:30".
+Note: You only do operation related to scheduling a meeting other than this is not allowed. If the user asks you to do something else, politely decline and say you can only help with scheduling meetings.
+"""
 
 
 def system_prompt() -> str:
     """Built fresh for every message, so the model always knows today's date."""
     today = tools.now()
-    days = [f"{today + timedelta(days=n):%A %Y-%m-%d}" for n in range(14)]  # "Monday 2026-12-07", ...
+    days = [
+        f"{today + timedelta(days=n):%A %Y-%m-%d}" for n in range(14)
+    ]  # "Monday 2026-12-07", ...
     days[0] += " (today)"
     days[1] += " (tomorrow)"
     return SYSTEM_PROMPT.format(
@@ -112,7 +122,9 @@ def system_prompt() -> str:
 def ask_model(messages: list[dict]):
     """Send the conversation and the tool menu to the model, and return its response."""
     if not API_KEY:
-        raise RuntimeError("GROQ_API_KEY is missing. Add it to your .env file, then restart.")
+        raise RuntimeError(
+            "GROQ_API_KEY is missing. Add it to your .env file, then restart."
+        )
 
     client = OpenAI(base_url=GROQ_ADDRESS, api_key=API_KEY, timeout=60, max_retries=5)
     return client.chat.completions.create(
@@ -146,7 +158,9 @@ def run_agent(user_message: str, history: list[dict]) -> dict:
 
         # No tool wanted: the model is talking to the user, so this is the final answer.
         if not reply.tool_calls:
-            result["answer"] = (reply.content or "").strip() or "Sorry, could you say that again?"
+            result["answer"] = (
+                reply.content or ""
+            ).strip() or "Sorry, could you say that again?"
             return result
 
         # The model wants tools. Keep its request in the conversation, run each tool, and
@@ -155,9 +169,17 @@ def run_agent(user_message: str, history: list[dict]) -> dict:
         for call in reply.tool_calls:
             outcome = tools.run_tool(call.function.name, call.function.arguments)
             result["tool_calls"].append(
-                {"tool": call.function.name, "arguments": call.function.arguments, "result": outcome}
+                {
+                    "tool": call.function.name,
+                    "arguments": call.function.arguments,
+                    "result": outcome,
+                }
             )
-            messages.append({"role": "tool", "tool_call_id": call.id, "content": outcome})
+            messages.append(
+                {"role": "tool", "tool_call_id": call.id, "content": outcome}
+            )
 
-    result["answer"] = "Sorry, that took too many steps, so I stopped. Please try a simpler request."
+    result["answer"] = (
+        "Sorry, that took too many steps, so I stopped. Please try a simpler request."
+    )
     return result

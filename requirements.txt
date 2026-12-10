@@ -1,8 +1,9 @@
-# The web page
-streamlit>=1.68
-# Reads the secret key from .env
-python-dotenv>=1.2
-# Talks to the model on Groq (Groq speaks the standard OpenAI API)
-openai>=3.65
-# Runs the tests
-pytest>=9.2
+# Install the calendar_agent package in editable mode, with the dev extras (the tests).
+# All runtime and dev dependencies are declared in pyproject.toml, so there is one source
+# of truth. Set everything up from the project root with:
+#
+#     pip install -r requirements.txt
+#
+# Editable (-e) means the package is importable from any folder, so streamlit, uvicorn,
+# pytest and the evals all find `calendar_agent` no matter where you run them.
+-e .[dev]

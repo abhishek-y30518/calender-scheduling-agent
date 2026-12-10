@@ -19,8 +19,7 @@ from pathlib import Path
 import pytest
 from openai.types.chat import ChatCompletion
 
-import agent
-import tools
+from calendar_agent import agent, tools
 
 MONDAY_9AM = datetime(2026, 12, 7, 9, 0)
 
@@ -206,7 +205,7 @@ def test_the_loop_runs_the_tools_shows_the_results_and_counts_tokens(monkeypatch
 
 def test_create_db_sql_makes_the_same_database_as_tools_py(tmp_path):
     """create_db.sql and tools.py must create exactly the same tables and the same users."""
-    script = Path(__file__).with_name("create_db.sql").read_text(encoding="utf-8")
+    script = (Path(__file__).resolve().parent.parent / "db" / "create_db.sql").read_text(encoding="utf-8")
     from_script = sqlite3.connect(tmp_path / "from_script.db")
     from_script.executescript(script)
 

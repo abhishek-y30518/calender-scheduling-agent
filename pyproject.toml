@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "calendar-scheduling-agent"
+version = "2.0.0"
+description = "A calendar scheduling agent you talk to in plain English (book, list, move and cancel meetings)."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    # The web page (Streamlit version: calendar_agent/web/app.py)
+    "streamlit>=1.68",
+    # The web page (FastAPI version: calendar_agent/web/server.py + static/)
+    "fastapi>=0.166",
+    "uvicorn>=0.56",
+    # Reads the secret key from .env
+    "python-dotenv>=1.2",
+    # Talks to the model on Groq (Groq speaks the standard OpenAI API)
+    "openai>=3.65",
+]
+
+[project.optional-dependencies]
+# Development extras: the test suite. Install with:  pip install -e ".[dev]"
+dev = [
+    "pytest>=9.2",
+    # httpx lets the tests call the FastAPI server
+    "httpx>=0.29",
+]
+
+[tool.setuptools]
+# The installable code is the calendar_agent package; tests/ and evals/ are run in place.
+packages = ["calendar_agent", "calendar_agent.web"]
+
+[tool.pytest.ini_options]
+# Run from the project root so `from calendar_agent import ...` resolves even without an install.
+pythonpath = ["."]
+testpaths = ["tests"]

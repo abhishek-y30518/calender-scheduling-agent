@@ -11,7 +11,7 @@ We send the real model a real sentence, let the agent do its work, and then look
 
 We never check the exact wording of an answer, because the model may phrase it any way.
 
-Run:   python evals.py
+Run (from the project root):   python -m evals.evals
 
 Every case starts with its own database in a temporary folder, and a frozen clock:
 it is always Monday 7 December 2026, 09:00. So "tomorrow" is always Tuesday 2026-12-08,
@@ -23,8 +23,7 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
-import agent
-import tools
+from calendar_agent import agent, tools
 
 FROZEN_NOW = datetime(2026, 12, 7, 9, 0)  # Monday 7 December 2026, 09:00
 ME = tools.CURRENT_USER_EMAIL  # john.doe@example.com
