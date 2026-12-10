@@ -1,10 +1,21 @@
 # Secrets
 .env
-# Virtual environment (recreate from requirements.txt)
+# Virtual environment (recreate it from requirements.txt)
 .venv/
-# Python cache
+# Python and test caches
 __pycache__/
 *.pyc
+.pytest_cache/
+# Python packaging artifacts (from `pip install -e .`)
+*.egg-info/
+build/
+dist/
+# The calendar database and the saved chats: your personal data, created when the app runs
+calendar.db
+chat_history/
+# Left over from the first version, which stored events in a JSON file
+calendar.json
+calendar.tmp
 # Calendar database: personal meeting data, created automatically on first run
 data/
 *.db

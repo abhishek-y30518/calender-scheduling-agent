@@ -1,8 +1,9 @@
-# UI
-streamlit
-# Settings
-python-dotenv
-# LLM (also brings langchain-core and pydantic)
-langchain-openai
-# Time zone data (needed on Windows)
-tzdata
+# Install the calendar_agent package in editable mode, with the dev extras (the tests).
+# All runtime and dev dependencies are declared in pyproject.toml, so there is one source
+# of truth. Set everything up from the project root with:
+#
+#     pip install -r requirements.txt
+#
+# Editable (-e) means the package is importable from any folder, so streamlit, uvicorn,
+# pytest and the evals all find `calendar_agent` no matter where you run them.
+-e .[dev]
