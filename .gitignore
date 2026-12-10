@@ -16,6 +16,11 @@ chat_history/
 # Left over from the first version, which stored events in a JSON file
 calendar.json
 calendar.tmp
+# Calendar database: personal meeting data, created automatically on first run
+data/
+*.db
+# Conversation trails
+history/
 # Streamlit local secrets (if you ever use them)
 .streamlit/secrets.toml
 # OS / editor files
